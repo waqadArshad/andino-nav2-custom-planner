@@ -2,11 +2,12 @@
 """
 Incremental path repair for the rescue demo (D*-style).
 
-Keeps the last successful path. When debris or a new costmap obstacle blocks
-it, only the broken segment is repaired with a focused A* — typically far
-fewer expansions than a full start→goal A* restart. This is the Lecture 6/7
-idea of incremental replanning after map changes, but it is not textbook
-D* Lite, and a repaired path can be longer than a fresh A* path.
+Keeps the last successful path. When debris blocks it, only the part from
+1.5 m before to 1.5 m after the debris is searched again — typically far fewer
+expansions than a full start→goal A* restart. A new obstacle on the costmap
+gives a fresh path instead. This is the Lecture 6/7 idea of incremental
+replanning after map changes, but it is not textbook D* Lite, and a repaired
+path can be longer than a fresh A* path.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ LETHAL = 99
 UNKNOWN = 50.0
 INF = 1e9
 DEBRIS_HALO = 2  # extra cells kept free around virtual debris
+DETOUR_CELLS = 30  # leave and rejoin the old path this far (1.5 m) from debris
 
 
 def inflate_debris(debris: Set[Cell], halo: int = DEBRIS_HALO) -> Set[Cell]:
@@ -209,9 +211,10 @@ class DStarLitePlanner:
         """
         Reuse the previous path from the robot's current cell onwards.
 
-        Only the part from the first to the last blocked cell is searched again.
+        The detour starts well before the debris. Otherwise the robot drives
+        straight at it and needs a sharp turn that Andino gets stuck in.
         Returns cells, expansions and whether the path ahead was blocked, or None
-        if the old path cannot be reused.
+        if a fresh path is needed.
         """
         # Drop the part that has already been driven, so the robot is never
         # sent back to the old start.
@@ -223,12 +226,10 @@ class DStarLitePlanner:
         )
         prev = self.prev_cells[join:]
 
-        # Debris and live costmap obstacles both count as blocked.
         hits = [i for i, c in enumerate(prev) if self.blocked(*c)]
-        if hits and hits[-1] == len(prev) - 1:
-            return None
-        if hits and hits[0] == 0:
-            head, n_head = [start], 0
+        leave = hits[0] - DETOUR_CELLS if hits else 0
+        if leave < 0:
+            head, n_head = [start], 0  # debris is close: turn away right now
         else:
             head, n_head = self._astar(start, prev[0])
             if not head:
@@ -236,11 +237,18 @@ class DStarLitePlanner:
         if not hits:
             return head + prev[1:], n_head, False
 
-        head = head + prev[1:hits[0]]
-        gap, n_gap = self._astar(head[-1], prev[hits[-1] + 1])
-        if not gap:
+        # A real obstacle: its shape is still being discovered, so plan again.
+        if any(not self._near_debris(*prev[i]) for i in hits):
             return None
-        return head + gap[1:] + prev[hits[-1] + 2:], n_head + n_gap, True
+        rejoin = hits[-1] + DETOUR_CELLS
+        if rejoin >= len(prev):
+            return None
+        if leave > 0:
+            head = head + prev[1:leave + 1]
+        detour, n_detour = self._astar(head[-1], prev[rejoin])
+        if not detour:
+            return None
+        return head + detour[1:] + prev[rejoin + 1:], n_head + n_detour, True
 
     def plan(self, start_xy, goal_xy, changed_cells=None, force_reinit=False) -> Dict:
         t0 = time.perf_counter()
