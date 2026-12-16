@@ -28,8 +28,13 @@ NEIGHBORS = (
     (-1, -1, math.sqrt(2.0)),
 )
 
+# Match path_planner_ex_node: block high inflation / sealed gaps
+BLOCKED = 80
 LETHAL = 99
 UNKNOWN = 50.0
+# Start detour this far before a blocked stretch; rejoin this far after (metres)
+REPAIR_LEAVE_M = 1.5
+REPAIR_REJOIN_M = 1.5
 INF = 1e9
 DEBRIS_HALO = 2  # extra cells kept free around virtual debris
 
@@ -126,7 +131,7 @@ class DStarLitePlanner:
             return True
         if self._near_debris(mx, my):
             return True
-        return self.data[my * self.width + mx] >= LETHAL
+        return self.data[my * self.width + mx] >= BLOCKED
 
     def penalty(self, mx, my) -> float:
         if self._near_debris(mx, my):
@@ -134,7 +139,7 @@ class DStarLitePlanner:
         v = self.data[my * self.width + mx]
         if v < 0:
             return UNKNOWN
-        if v >= LETHAL:
+        if v >= BLOCKED:
             return INF
         return float(v) / 25.0
 
@@ -236,11 +241,29 @@ class DStarLitePlanner:
         if not hits:
             return head + prev[1:], n_head, False
 
-        head = head + prev[1:hits[0]]
-        gap, n_gap = self._astar(head[-1], prev[hits[-1] + 1])
+        # Leave the old path early and rejoin after the obstacle (smoother turn).
+        leave_cells = REPAIR_LEAVE_M / max(self.resolution, 1e-6)
+        rejoin_cells = REPAIR_REJOIN_M / max(self.resolution, 1e-6)
+        leave_i = hits[0]
+        acc = 0.0
+        while leave_i > 0 and acc < leave_cells:
+            acc += octile(prev[leave_i], prev[leave_i - 1])
+            leave_i -= 1
+        rejoin_i = hits[-1]
+        acc = 0.0
+        while rejoin_i + 1 < len(prev) and acc < rejoin_cells:
+            acc += octile(prev[rejoin_i], prev[rejoin_i + 1])
+            rejoin_i += 1
+        if rejoin_i >= len(prev) - 1:
+            return None
+
+        head = head + prev[1:leave_i]
+        if not head:
+            head = [start]
+        gap, n_gap = self._astar(head[-1], prev[rejoin_i])
         if not gap:
             return None
-        return head + gap[1:] + prev[hits[-1] + 2:], n_head + n_gap, True
+        return head + gap[1:] + prev[rejoin_i + 1 :], n_head + n_gap, True
 
     def plan(self, start_xy, goal_xy, changed_cells=None, force_reinit=False) -> Dict:
         t0 = time.perf_counter()

@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import struct
 import threading
 import time
 from typing import Dict, List, Optional, Set, Tuple
@@ -23,12 +24,17 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import OccupancyGrid, Path
-from std_msgs.msg import String, ColorRGBA
+from sensor_msgs.msg import PointCloud2, PointField
+from std_msgs.msg import String, ColorRGBA, Header
 from visualization_msgs.msg import Marker, MarkerArray
 from create_plan_msgs.srv import CreatePlan
 
 from path_planner_ex.dstar_lite import DStarLitePlanner, inflate_debris
+from path_planner_ex.map_gap_fill import fill_narrow_gaps, overlay_filled
 
+# OccupancyGrid from Nav2: 100 = lethal. Mid inflation still costs extra.
+# Narrow under-crate gaps are sealed via fill_gap_m on /map (not huge inflation).
+BLOCKED_THRESHOLD = 80
 LETHAL_THRESHOLD = 99
 UNKNOWN_COST = 50.0
 OCCUPIED_COST = float("inf")
@@ -52,6 +58,9 @@ class PathPlannerExNode(Node):
     def __init__(self):
         super().__init__("path_planner_ex_node")
         self.declare_parameter("algorithm", "astar")  # astar | dijkstra | dstar
+        # Seal free gaps narrower than this (under-crate lidar holes). 0 = off.
+        self.declare_parameter("fill_gap_m", 0.7)
+        self.declare_parameter("fill_safety_m", 0.2)
         self._algorithm = self.get_parameter("algorithm").get_parameter_value().string_value.lower()
         if self._algorithm in ("a*", "a_star"):
             self._algorithm = "astar"
@@ -59,6 +68,8 @@ class PathPlannerExNode(Node):
             self._algorithm = "dstar"
         if self._algorithm not in ("astar", "dijkstra", "dstar"):
             self._algorithm = "astar"
+        self._fill_gap_m = float(self.get_parameter("fill_gap_m").value)
+        self._fill_safety_m = float(self.get_parameter("fill_safety_m").value)
 
         costmap_qos = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
@@ -66,10 +77,19 @@ class PathPlannerExNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
             depth=1,
         )
+        map_qos = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            history=HistoryPolicy.KEEP_LAST,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            depth=1,
+        )
         self._costmap: Optional[OccupancyGrid] = None
+        self._static_map: Optional[OccupancyGrid] = None
+        self._filled_cells: Set[Cell] = set()
         self.create_subscription(
             OccupancyGrid, "/global_costmap/costmap", self._costmap_cb, costmap_qos
         )
+        self.create_subscription(OccupancyGrid, "/map", self._map_cb, map_qos)
         self.create_subscription(String, "planner_mode", self._on_mode, 10)
         self.create_subscription(String, "planner_debris", self._on_debris, 10)
 
@@ -81,6 +101,15 @@ class PathPlannerExNode(Node):
         self.debris_markers_pub = self.create_publisher(
             MarkerArray, "planner_debris_markers", 10
         )
+        # Fake lidar hits for Nav2 costmaps so local controller + inflation see debris
+        # (markers alone are RViz-only; without this DWB cuts through the "free" gap).
+        self.debris_cloud_pub = self.create_publisher(
+            PointCloud2, "planner_debris_cloud", 10
+        )
+        # Filled under-crate gaps → Nav2 costmap (so local controller also refuses them)
+        self.keepout_cloud_pub = self.create_publisher(
+            PointCloud2, "planner_keepout_cloud", 10
+        )
 
         self._compare_lock = threading.Lock()
         self._dstar_lock = threading.Lock()
@@ -91,24 +120,80 @@ class PathPlannerExNode(Node):
         self._held_compare: Optional[Dict] = None
         self._dstar = DStarLitePlanner()
         self._pending_changed_cells: Set[Cell] = set()
+        self._debris_cloud_cells: List[Dict] = []
+        self._keepout_cloud_cells: List[Dict] = []
 
         self.srv = self.create_service(CreatePlan, "create_plan", self.create_plan_cb)
+        # Keep publishing so costmap observations do not go stale
+        self.create_timer(0.5, self._republish_debris_cloud)
+        self.create_timer(1.0, self._republish_keepout_cloud)
         self.get_logger().info(
-            f"path_planner_ex ready (active={self._algorithm}) | "
+            f"path_planner_ex ready (active={self._algorithm}, "
+            f"fill_gap_m={self._fill_gap_m}) | "
             "A*/Dijkstra/incremental repair | rescue debris via planner_debris"
         )
 
-    def _costmap_cb(self, msg: OccupancyGrid) -> None:
-        self._costmap = msg
+    def _map_cb(self, msg: OccupancyGrid) -> None:
+        self._static_map = msg
         info = msg.info
+        self._filled_cells = fill_narrow_gaps(
+            msg.data,
+            info.width,
+            info.height,
+            info.resolution,
+            fill_gap_m=self._fill_gap_m,
+            safety_m=self._fill_safety_m,
+        )
+        self._keepout_cloud_cells = []
+        for mx, my in self._filled_cells:
+            wx = info.origin.position.x + (mx + 0.5) * info.resolution
+            wy = info.origin.position.y + (my + 0.5) * info.resolution
+            self._keepout_cloud_cells.append({"x": wx, "y": wy})
+        self.get_logger().info(
+            f"Map gap-fill: sealed {len(self._filled_cells)} cells "
+            f"(fill_gap_m={self._fill_gap_m}, safety_m={self._fill_safety_m})"
+        )
+        self._republish_keepout_cloud()
+        # Force planner to pick up the new mask on next costmap tick
+        self._plan_cache = None
+
+    def _costmap_cb(self, msg: OccupancyGrid) -> None:
+        info = msg.info
+        data = list(msg.data)
+        filled = self._filled_cells
+        if filled:
+            sm = self._static_map
+            if (
+                sm is None
+                or sm.info.width != info.width
+                or sm.info.height != info.height
+                or abs(sm.info.resolution - info.resolution) > 1e-6
+            ):
+                self.get_logger().warn(
+                    "Gap-fill mask size/resolution does not match costmap — "
+                    "planning without fill this tick"
+                )
+            else:
+                data = overlay_filled(data, info.width, info.height, filled, lethal=100)
+
+        # Store the overlaid grid so A*/Dijkstra/Repair all share the same sealed map
+        planning = OccupancyGrid()
+        planning.header = msg.header
+        planning.info = msg.info
+        planning.data = data
+        self._costmap = planning
         self._dstar.set_map(
             info.width,
             info.height,
             info.resolution,
             info.origin.position.x,
             info.origin.position.y,
-            list(msg.data),
+            data,
         )
+        # Drop a cached path as soon as lidar/costmap makes it illegal (e.g. shelf legs).
+        cached = self._plan_cache
+        if cached is not None and not path_is_free(cached["path"], self._dstar):
+            self._plan_cache = None
 
     def _on_mode(self, msg: String) -> None:
         mode = msg.data.strip().lower()
@@ -189,14 +274,56 @@ class PathPlannerExNode(Node):
         )
 
     def _publish_debris_state(self) -> None:
+        # Include halo so costmap marks a thick disk (then Nav2 inflation expands more)
+        zone = inflate_debris(self._dstar.debris) if self._dstar.debris else set()
         cells = []
-        for mx, my in self._dstar.debris:
+        for mx, my in zone:
             wx, wy = self._dstar.map_to_world(mx, my)
             cells.append({"x": wx, "y": wy})
+        self._debris_cloud_cells = cells
         msg = String()
-        msg.data = json.dumps({"count": len(cells), "cells": cells[:2000]})
+        # Cockpit still wants the raw debris cells for the red overlay
+        raw = []
+        for mx, my in self._dstar.debris:
+            wx, wy = self._dstar.map_to_world(mx, my)
+            raw.append({"x": wx, "y": wy})
+        msg.data = json.dumps({"count": len(raw), "cells": raw[:2000]})
         self.debris_pub.publish(msg)
-        self._publish_debris_markers(cells)
+        self._publish_debris_markers(raw)
+        self._publish_debris_cloud(cells)
+
+    def _republish_debris_cloud(self) -> None:
+        self._publish_xy_cloud(self.debris_cloud_pub, self._debris_cloud_cells, z=0.15)
+
+    def _republish_keepout_cloud(self) -> None:
+        self._publish_xy_cloud(self.keepout_cloud_pub, self._keepout_cloud_cells, z=0.12)
+
+    def _publish_debris_cloud(self, cells: List[Dict]) -> None:
+        self._publish_xy_cloud(self.debris_cloud_pub, cells, z=0.15)
+
+    def _publish_xy_cloud(self, pub, cells: List[Dict], z: float = 0.15) -> None:
+        """PointCloud2 in map frame for Nav2 obstacle layers."""
+        header = Header()
+        header.stamp = self.get_clock().now().to_msg()
+        header.frame_id = "map"
+        cloud = PointCloud2()
+        cloud.header = header
+        cloud.height = 1
+        cloud.width = len(cells)
+        cloud.fields = [
+            PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+            PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+            PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+        ]
+        cloud.is_bigendian = False
+        cloud.point_step = 12
+        cloud.row_step = 12 * len(cells)
+        cloud.is_dense = True
+        buf = bytearray()
+        for c in cells:
+            buf.extend(struct.pack("<fff", float(c["x"]), float(c["y"]), float(z)))
+        cloud.data = bytes(buf)
+        pub.publish(cloud)
 
     def _publish_debris_markers(self, cells: List[Dict]) -> None:
         """RViz markers for rescue debris (not Gazebo physics)."""
@@ -699,7 +826,7 @@ def run_search(
             return True
         if near_debris(mx, my):
             return True
-        return data[my * width + mx] >= LETHAL_THRESHOLD
+        return data[my * width + mx] >= BLOCKED_THRESHOLD
 
     def traversal_penalty(mx, my):
         if near_debris(mx, my):

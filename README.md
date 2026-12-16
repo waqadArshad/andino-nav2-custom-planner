@@ -41,9 +41,20 @@ Without this, Gazebo/RViz/cockpit can still look fine, but Nav2 will not drive w
 
 ## Build
 
+Always build from **this repo root** (`course_project_ws`). Do **not** run `colcon` from `~/VickROS2`, from `Course Project`, or any parent folder that also has older copies of the same packages — that triggers:
+
+```txt
+ERROR:colcon: Duplicate package names not supported:
+- path_planner_ex:
+  - .../Packages/path_planner_ex
+  - .../course_project_ws/src/path_planner_ex
+```
+
+If that happens: `cd` into `course_project_ws` and rebuild. Optionally add an empty `COLCON_IGNORE` file in leftover trees (old `Packages/path_planner_ex`, Claude zip extracts). Live code is only `course_project_ws/src/`.
+
 ```bash
 source /opt/ros/humble/setup.bash
-cd /path/to/this/repo
+cd /path/to/this/repo   # must be course_project_ws
 colcon build --packages-select create_plan_msgs custom_nav2_planner \
   path_planner_ex andino_cockpit --symlink-install
 source install/setup.bash
@@ -77,3 +88,4 @@ Optional:
 - **Repair** in the UI is incremental path repair (lecture idea from D\*), **not** textbook D\* Lite. Topic/algorithm id remains `dstar`.
 - **Red debris** is virtual (planner overlay only). The Gazebo robot can drive through it. A real Gazebo box is physics + costmap and can jam Nav2 — don’t mix that into the virtual-debris demo.
 - Cockpit: **double-click** or **Shift+click** sets a goal; left-drag orbits the camera. Use a **far** goal before **Spawn debris**.
+- Andino’s 2D lidar sits low and can “see through” under-pallet / shelf openings that the robot body cannot enter. `config/nav2_params_custom_planner.yaml` uses a larger **inflation_radius** (0.45) and longer obstacle marking range; the planner also treats mid/high costmap inflation as blocked so those false gaps get refused and trigger a replan.
