@@ -48,18 +48,18 @@
       <strong>Spawn debris</strong> once. Red debris is <strong>virtual</strong>
       (planner-only — the Gazebo robot can drive through it). Look for
       <strong>incr.</strong> and fewer expansions on
-      <span style="color:var(--dstar)">D* Lite</span> vs
+      <span style="color:var(--dstar)">Repair</span> vs
       <span style="color:var(--astar)">A*</span>.
     </p>
     <div class="toggle">
       <button id="btn-astar" type="button">A*</button>
       <button id="btn-dijkstra" type="button">Dijkstra</button>
-      <button id="btn-dstar" type="button">D* Lite</button>
+      <button id="btn-dstar" type="button">Repair</button>
     </div>
     <div class="compare">
       <div class="card astar" id="card-astar"><h3>A*</h3><div id="m-astar">…</div></div>
       <div class="card dijkstra" id="card-dijkstra"><h3>Dijkstra</h3><div id="m-dij">…</div></div>
-      <div class="card dstar" id="card-dstar"><h3>D* Lite</h3><div id="m-dstar">…</div></div>
+      <div class="card dstar" id="card-dstar"><h3>Repair</h3><div id="m-dstar">…</div></div>
     </div>
     <div class="row">
       <button class="ghost" id="btn-debris" type="button">Spawn debris on path</button>
@@ -72,11 +72,11 @@
       <div><i style="background:var(--debris)"></i>Rescue debris (virtual)</div>
       <div><i style="background:var(--astar)"></i>A* path</div>
       <div><i style="background:var(--dijkstra)"></i>Dijkstra path</div>
-      <div><i style="background:var(--dstar)"></i>D* Lite path</div>
+      <div><i style="background:var(--dstar)"></i>Repaired path</div>
     </div>
     <button class="ghost" id="btn-reset-cam" type="button">Reset camera</button>
   </aside>
-  <div id="view"><div id="vr-slot"></div><div class="hud" id="hud">Click floor = goal · Use D* Lite then spawn debris</div></div>
+  <div id="view"><div id="vr-slot"></div><div class="hud" id="hud">Double-click floor = goal · Spawn debris = repair demo</div></div>
 </div>
 <script type="module">
 import * as THREE from "three";
@@ -312,7 +312,7 @@ document.getElementById("btn-debris").onclick=async()=>{
   updateMetrics(); updateToggle(); updateStatus(); sync();
   const ds=state.metrics&&state.metrics.dstar, as=state.metrics&&state.metrics.astar;
   if(ds&&as&&ds.ok&&as.ok&&ds.incremental&&as.expansions>=30&&ds.expansions<as.expansions){
-    statusEl.innerHTML=`<div style="color:var(--dstar)"><strong>D* Lite incremental win</strong></div><div>${ds.expansions} exp vs A* ${as.expansions}</div>`;
+    statusEl.innerHTML=`<div style="color:var(--dstar)"><strong>Repair explored fewer cells</strong></div><div>${ds.expansions} exp vs A* ${as.expansions}</div>`;
   }
 };
 document.getElementById("btn-clear").onclick=async()=>{

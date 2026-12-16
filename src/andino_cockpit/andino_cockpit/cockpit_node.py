@@ -2,7 +2,7 @@
 """
 Andino spatial cockpit — rescue / exploration HRI over ROS 2.
 
-A* vs Dijkstra vs D* Lite, click goals, spawn debris for incremental replan demo.
+A* vs Dijkstra vs incremental repair, click goals, spawn debris for incremental replan demo.
 """
 from __future__ import annotations
 
@@ -134,7 +134,6 @@ class CockpitHTTPHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -143,9 +142,6 @@ class CockpitHTTPHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
     def do_GET(self) -> None:
@@ -279,8 +275,12 @@ class CockpitNode(Node):
     def __init__(self) -> None:
         super().__init__("andino_cockpit")
         self.declare_parameter("http_port", 8080)
+        # Only this computer can open the page. Use 0.0.0.0 if the node runs in a
+        # container without host networking.
+        self.declare_parameter("http_host", "127.0.0.1")
         self.declare_parameter("map_stride", 2)
         port = int(self.get_parameter("http_port").value)
+        host = str(self.get_parameter("http_host").value)
         self._map_stride = int(self.get_parameter("map_stride").value)
         self._have_amcl = False
 
@@ -328,11 +328,11 @@ class CockpitNode(Node):
 
         web_root = self._resolve_web_root()
         CockpitHTTPHandler.web_root = web_root
-        self._httpd = ThreadingHTTPServer(("0.0.0.0", port), CockpitHTTPHandler)
+        self._httpd = ThreadingHTTPServer((host, port), CockpitHTTPHandler)
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
         self.get_logger().info(
             f"Rescue/exploration cockpit http://127.0.0.1:{port}/ "
-            "(A* · Dijkstra · D* Lite + debris)"
+            "(A* · Dijkstra · incremental repair + debris)"
         )
 
     def _resolve_web_root(self) -> FsPath:

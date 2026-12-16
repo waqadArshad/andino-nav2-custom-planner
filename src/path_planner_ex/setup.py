@@ -13,7 +13,7 @@ setup(
     zip_safe=True,
     maintainer='ros3',
     maintainer_email='todo@todo.todo',
-    description='TODO: Package description',
+    description='A*, Dijkstra and incremental path repair planner service for Nav2 on Andino',
     license='TODO: License declaration',
     extras_require={'test': ['pytest']},
     entry_points={

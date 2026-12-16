@@ -2,10 +2,11 @@
 """
 Incremental path repair for the rescue demo (D*-style).
 
-Keeps the last successful path. When debris appears, only the broken
-segment is repaired with a focused A* — typically far fewer expansions
-than a full start→goal A* restart. This matches the Lecture 6/7 idea of
-incremental replanning after map changes.
+Keeps the last successful path. When debris or a new costmap obstacle blocks
+it, only the broken segment is repaired with a focused A* — typically far
+fewer expansions than a full start→goal A* restart. This is the Lecture 6/7
+idea of incremental replanning after map changes, but it is not textbook
+D* Lite, and a repaired path can be longer than a fresh A* path.
 """
 from __future__ import annotations
 
@@ -30,6 +31,17 @@ NEIGHBORS = (
 LETHAL = 99
 UNKNOWN = 50.0
 INF = 1e9
+DEBRIS_HALO = 2  # extra cells kept free around virtual debris
+
+
+def inflate_debris(debris: Set[Cell], halo: int = DEBRIS_HALO) -> Set[Cell]:
+    """Debris cells plus a halo so the path cannot clip the red blob."""
+    return {
+        (x + dx, y + dy)
+        for x, y in debris
+        for dx in range(-halo, halo + 1)
+        for dy in range(-halo, halo + 1)
+    }
 
 
 def octile(a: Cell, b: Cell) -> float:
@@ -46,6 +58,7 @@ class DStarLitePlanner:
         self.origin_x = self.origin_y = 0.0
         self.data: List[int] = []
         self.debris: Set[Cell] = set()
+        self._debris_zone: Set[Cell] = set()  # debris + halo
         self.reset_search()
 
     def reset_search(self) -> None:
@@ -81,11 +94,13 @@ class DStarLitePlanner:
                 if self.in_bounds(*c) and c not in self.debris:
                     self.debris.add(c)
                     added.add(c)
+        self._debris_zone = inflate_debris(self.debris)
         return added
 
     def clear_debris(self) -> Set[Cell]:
         old = set(self.debris)
         self.debris.clear()
+        self._debris_zone = set()
         return old
 
     def world_to_map(self, wx, wy) -> Cell:
@@ -103,17 +118,8 @@ class DStarLitePlanner:
     def in_bounds(self, mx, my) -> bool:
         return 0 <= mx < self.width and 0 <= my < self.height
 
-    def _near_debris(self, mx, my, halo: int = 2) -> bool:
-        """Block debris cells plus a halo so the path cannot clip the red blob."""
-        if (mx, my) in self.debris:
-            return True
-        for dx in range(-halo, halo + 1):
-            for dy in range(-halo, halo + 1):
-                if dx == 0 and dy == 0:
-                    continue
-                if (mx + dx, my + dy) in self.debris:
-                    return True
-        return False
+    def _near_debris(self, mx, my) -> bool:
+        return (mx, my) in self._debris_zone
 
     def blocked(self, mx, my) -> bool:
         if not self.in_bounds(mx, my):
@@ -199,8 +205,42 @@ class DStarLitePlanner:
                     heapq.heappush(open_heap, (ng + octile(n, goal), ng, n))
         return [], expansions
 
-    def _path_hits_debris(self, cells: List[Cell]) -> bool:
-        return any(self._near_debris(*c) for c in cells)
+    def _repair(self, start: Cell, goal: Cell) -> Optional[Tuple[List[Cell], int, bool]]:
+        """
+        Reuse the previous path from the robot's current cell onwards.
+
+        Only the part from the first to the last blocked cell is searched again.
+        Returns cells, expansions and whether the path ahead was blocked, or None
+        if the old path cannot be reused.
+        """
+        # Drop the part that has already been driven, so the robot is never
+        # sent back to the old start.
+        near = min(octile(start, c) for c in self.prev_cells)
+        if near > 4:
+            return None
+        join = max(
+            i for i, c in enumerate(self.prev_cells) if octile(start, c) == near
+        )
+        prev = self.prev_cells[join:]
+
+        # Debris and live costmap obstacles both count as blocked.
+        hits = [i for i, c in enumerate(prev) if self.blocked(*c)]
+        if hits and hits[-1] == len(prev) - 1:
+            return None
+        if hits and hits[0] == 0:
+            head, n_head = [start], 0
+        else:
+            head, n_head = self._astar(start, prev[0])
+            if not head:
+                return None
+        if not hits:
+            return head + prev[1:], n_head, False
+
+        head = head + prev[1:hits[0]]
+        gap, n_gap = self._astar(head[-1], prev[hits[-1] + 1])
+        if not gap:
+            return None
+        return head + gap[1:] + prev[hits[-1] + 2:], n_head + n_gap, True
 
     def plan(self, start_xy, goal_xy, changed_cells=None, force_reinit=False) -> Dict:
         t0 = time.perf_counter()
@@ -220,85 +260,14 @@ class DStarLitePlanner:
         expansions = 0
 
         goal_changed = self.s_goal is not None and self.s_goal != goal
-        if force_reinit or not self.initialized or goal_changed or not self.prev_cells:
+        repaired = None
+        if not (force_reinit or goal_changed or not self.prev_cells):
+            repaired = self._repair(start, goal)
+        if repaired is None:
             cells, expansions = self._astar(start, goal)
-            self.initialized = True
-            self.s_goal = goal
-        elif changed_cells or self._path_hits_debris(self.prev_cells):
-            # Incremental repair: keep prefix before debris, A* across the gap
-            prev = list(self.prev_cells)
-            # Snap previous path to start at current robot cell when close
-            if prev[0] != start and octile(prev[0], start) <= 3:
-                prev[0] = start
-            elif octile(prev[0], start) > 3:
-                # Robot left the old path — splice from current start onto path
-                prev = [start] + prev
-
-            hit_idx = next(
-                (i for i, c in enumerate(prev) if self._near_debris(*c)), None
-            )
-            if hit_idx is None:
-                # Debris off the path — reuse, maybe trim to start
-                cells = prev
-                expansions = 0
-                incremental = True
-            else:
-                # Last free cell before debris
-                pre_idx = max(0, hit_idx - 1)
-                while pre_idx > 0 and self._near_debris(*prev[pre_idx]):
-                    pre_idx -= 1
-                repair_start = (
-                    start
-                    if pre_idx == 0 or octile(start, prev[pre_idx]) <= 2
-                    else prev[pre_idx]
-                )
-                # First free cell after debris (or goal)
-                post_idx = hit_idx
-                while post_idx < len(prev) and self._near_debris(*prev[post_idx]):
-                    post_idx += 1
-                repair_goal = prev[post_idx] if post_idx < len(prev) else goal
-                if self._near_debris(*repair_goal):
-                    repair_goal = goal
-
-                repair, expansions = self._astar(repair_start, repair_goal)
-                if not repair:
-                    cells, expansions = self._astar(start, goal)
-                    incremental = False
-                else:
-                    prefix = []
-                    if repair_start in prev:
-                        cut = prev.index(repair_start)
-                        prefix = prev[:cut]
-                    suffix = []
-                    if repair_goal in prev:
-                        cut = prev.index(repair_goal)
-                        suffix = prev[cut + 1 :]
-                    # Avoid duplicating join cells
-                    cells = prefix + repair + suffix
-                    # Dedup consecutive
-                    dedup = [cells[0]] if cells else []
-                    for c in cells[1:]:
-                        if c != dedup[-1]:
-                            dedup.append(c)
-                    cells = dedup
-                    incremental = True
         else:
-            # Pure motion update — reuse / trim previous path
-            incremental = False
-            if self.prev_cells and not self._path_hits_debris(self.prev_cells):
-                # Find closest cell on prev path to start, keep suffix to goal
-                best_i, best_d = 0, octile(start, self.prev_cells[0])
-                for i, c in enumerate(self.prev_cells):
-                    d = octile(start, c)
-                    if d < best_d:
-                        best_d, best_i = d, i
-                if best_d <= 4:
-                    cells = [start] + self.prev_cells[best_i:]
-                    expansions = 0
-                else:
-                    cells, expansions = self._astar(start, goal)
-            else:
-                cells, expansions = self._astar(start, goal)
+            cells, expansions, was_blocked = repaired
+            incremental = was_blocked or bool(changed_cells)
 
         if cells and cells[-1] != goal and not self.blocked(*goal):
             # Ensure goal is reached

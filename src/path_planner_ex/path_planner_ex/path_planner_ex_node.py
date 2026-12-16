@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-Custom Nav2 planner — A* / Dijkstra / D* Lite.
+Custom Nav2 planner — A* / Dijkstra / incremental path repair.
+
+The repair mode is called "dstar" in the code and topics because the idea comes
+from D*, but it is not textbook D* Lite (see dstar_lite.py).
 
 Lecture 6: A*, Dijkstra, D* for incremental replan.
 Lecture 7 app area: robot exploration & path planning (rescue-style debris).
@@ -24,7 +27,7 @@ from std_msgs.msg import String, ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 from create_plan_msgs.srv import CreatePlan
 
-from path_planner_ex.dstar_lite import DStarLitePlanner
+from path_planner_ex.dstar_lite import DStarLitePlanner, inflate_debris
 
 LETHAL_THRESHOLD = 99
 UNKNOWN_COST = 50.0
@@ -84,14 +87,15 @@ class PathPlannerExNode(Node):
         self._compare_generation = 0
         self._plan_cache: Optional[Dict] = None
         self._last_metrics_json: Optional[str] = None
-        self._last_demo_metrics: Optional[Dict] = None
+        # Last comparison made when the path had to change (goal, debris, metrics)
+        self._held_compare: Optional[Dict] = None
         self._dstar = DStarLitePlanner()
         self._pending_changed_cells: Set[Cell] = set()
 
         self.srv = self.create_service(CreatePlan, "create_plan", self.create_plan_cb)
         self.get_logger().info(
             f"path_planner_ex ready (active={self._algorithm}) | "
-            "A*/Dijkstra/D* Lite | rescue debris via planner_debris"
+            "A*/Dijkstra/incremental repair | rescue debris via planner_debris"
         )
 
     def _costmap_cb(self, msg: OccupancyGrid) -> None:
@@ -149,7 +153,7 @@ class PathPlannerExNode(Node):
                 self._dstar.reset_search()  # next D* plan is a fresh baseline
             self._pending_changed_cells |= changed
             self._plan_cache = None
-            self._last_demo_metrics = None
+            self._held_compare = None
             self._publish_debris_state()
             self.get_logger().info(f"Debris cleared ({len(changed)} cells)")
             return
@@ -176,7 +180,7 @@ class PathPlannerExNode(Node):
         self._pending_changed_cells |= old | added
         self._plan_cache = None
         if replace:
-            self._last_demo_metrics = None
+            self._held_compare = None
         self._publish_debris_state()
         self.get_logger().info(
             f"Rescue debris at ({x:.2f},{y:.2f}) r={radius:.2f} → "
@@ -251,7 +255,8 @@ class PathPlannerExNode(Node):
             response.path = empty_path(goal_pose.header.frame_id, time_now)
             return response
 
-        # Cache for Nav2 replan spam (same goal / nearby start, no new debris)
+        # Cache for Nav2 replan spam (same goal / nearby start). Only reuse a path
+        # that is still free of debris and of obstacles on the latest costmap.
         cached = self._plan_cache
         if (
             cached is not None
@@ -259,7 +264,7 @@ class PathPlannerExNode(Node):
             and not self._pending_changed_cells
             and pose_close(cached["goal"], goal_pose, 0.15)
             and pose_close(cached["start"], start_pose, 0.45)
-            and not path_hits_debris(cached["path"], self._dstar.debris, self._dstar)
+            and path_is_free(cached["path"], self._dstar)
         ):
             response.path = cached["path"]
             self._publish_active_path(response.path)
@@ -295,13 +300,13 @@ class PathPlannerExNode(Node):
             else:
                 active = self._run_active(start_pose, goal_pose, time_now, set())
         response.path = active["path"]
+        # A failed plan is not cached: the map may have changed by the next request.
         self._plan_cache = {
             "algorithm": self._algorithm,
             "start": start_pose,
             "goal": goal_pose,
             "path": active["path"],
-            "result": active,
-        }
+        } if active["ok"] else None
         self._publish_active_path(active["path"])
 
         self.get_logger().info(
@@ -311,12 +316,14 @@ class PathPlannerExNode(Node):
             f"incremental={active.get('incremental', False)}"
         )
 
-        # Skip heavy compare on pure motion updates (0 new debris, D* exp≈0);
-        # keep the last debris-demo metrics on the wire for the cockpit.
+        # Skip heavy compare on pure motion updates towards the same goal;
+        # keep the last comparison on the wire for the cockpit.
         if (
             not changed
             and self._algorithm == "dstar"
-            and active.get("expansions", 0) == 0
+            and not active.get("incremental", False)
+            and cached is not None
+            and pose_close(cached["goal"], goal_pose, 0.15)
             and self._last_metrics_json
         ):
             mmsg = String()
@@ -418,10 +425,9 @@ class PathPlannerExNode(Node):
         changed_cells,
     ):
         try:
-            # Never run full Dijkstra in the background — on this map it can take
-            # tens of seconds and leaves the cockpit stuck on "waiting…".
-            # Compare story: A* (full replan) vs persistent D* Lite (incremental
-            # after debris) — NOT a cold D* restart every time.
+            # Never run full Dijkstra in the background: it explores most of the map
+            # and would delay the cockpit numbers.
+            # Compare story: A* (full replan) vs repair of the previous path.
             meta = SimpleMapMeta(costmap, debris)
             skipped = {
                 "ok": False,
@@ -447,7 +453,7 @@ class PathPlannerExNode(Node):
             if self._algorithm == "dstar":
                 dstar = active_result
             else:
-                # Keep the live D* Lite tree warm so debris → incremental replan.
+                # Keep the repair planner's path up to date for the next change.
                 with self._dstar_lock:
                     raw = self._dstar.plan(
                         (start.pose.position.x, start.pose.position.y),
@@ -467,15 +473,6 @@ class PathPlannerExNode(Node):
                     "incremental": raw.get("incremental", False),
                 }
 
-            with self._compare_lock:
-                if generation != self._compare_generation:
-                    return
-
-            self.path_astar_pub.publish(astar["path"])
-            if not dijkstra.get("skipped"):
-                self.path_dijkstra_pub.publish(dijkstra["path"])
-            self.path_dstar_pub.publish(dstar["path"])
-
             metrics = {
                 "active": self._algorithm,
                 "scenario": "rescue_exploration",
@@ -484,23 +481,32 @@ class PathPlannerExNode(Node):
                 "dijkstra": summarize_result(dijkstra),
                 "dstar": summarize_result(dstar),
             }
-            # Keep the last meaningful debris-replan compare so Nav2's follow-up
-            # requests (D* exp≈0, no new cells) don't blank the cockpit story.
-            demo_worthy = (
-                metrics["dstar"].get("incremental")
-                and metrics["dstar"].get("ok")
-                and metrics["astar"].get("ok")
-                and metrics["astar"]["expansions"] > metrics["dstar"]["expansions"]
-                and metrics["astar"]["expansions"] >= 30
-            )
-            if demo_worthy:
-                self._last_demo_metrics = dict(metrics)
-            elif self._last_demo_metrics and self._last_demo_metrics.get(
-                "debris_cells"
-            ) == len(debris):
-                # Any non-demo update with the same debris field → keep cards stable
-                metrics["astar"] = self._last_demo_metrics["astar"]
-                metrics["dstar"] = self._last_demo_metrics["dstar"]
+            # Nav2 asks for a new plan all the time. Hold the comparison from the
+            # moment the path had to change, whichever planner did better, until
+            # the goal or the debris changes.
+            with self._compare_lock:
+                held = self._held_compare
+                if changed_cells or metrics["dstar"]["incremental"]:
+                    self._held_compare = {
+                        "goal": goal, "debris": debris, "metrics": dict(metrics)
+                    }
+                elif (
+                    held is not None
+                    and held["debris"] == debris
+                    and pose_close(held["goal"], goal, 0.15)
+                ):
+                    metrics["astar"] = held["metrics"]["astar"]
+                    metrics["dstar"] = held["metrics"]["dstar"]
+                else:
+                    self._held_compare = None
+                if generation != self._compare_generation:
+                    return
+
+            self.path_astar_pub.publish(astar["path"])
+            if not dijkstra.get("skipped"):
+                self.path_dijkstra_pub.publish(dijkstra["path"])
+            self.path_dstar_pub.publish(dstar["path"])
+
             mmsg = String()
             mmsg.data = json.dumps(metrics)
             self._last_metrics_json = mmsg.data
@@ -514,7 +520,7 @@ class PathPlannerExNode(Node):
                 "Compare — "
                 f"A*: {metrics['astar']['expansions']} exp / {metrics['astar']['time_ms']:.1f} ms | "
                 f"Dijkstra: {dij_txt} | "
-                f"D* Lite: {metrics['dstar']['expansions']} exp / {metrics['dstar']['time_ms']:.1f} ms "
+                f"Repair: {metrics['dstar']['expansions']} exp / {metrics['dstar']['time_ms']:.1f} ms "
                 f"(incremental={dstar.get('incremental', False)})"
             )
         except Exception as exc:
@@ -522,7 +528,7 @@ class PathPlannerExNode(Node):
 
 
 class SimpleMapMeta:
-    """Adapter so run_search can use debris + costmap without D* instance."""
+    """Adapter so run_search can use debris + costmap without the repair planner."""
 
     def __init__(self, costmap: OccupancyGrid, debris: Set[Cell]):
         info = costmap.info
@@ -577,6 +583,30 @@ def path_hits_debris(path: Path, debris: Set[Cell], meta) -> bool:
     return False
 
 
+def path_is_free(path: Path, meta) -> bool:
+    """True if no pose after the first (the robot itself) is blocked."""
+    return all(
+        not meta.blocked(
+            *meta.world_to_map(pose.pose.position.x, pose.pose.position.y)
+        )
+        for pose in path.poses[1:]
+    )
+
+
+def set_goal_pose(pose: PoseStamped, goal: PoseStamped, cell: Cell, mapper) -> None:
+    """
+    Use the exact goal, or the centre of the last cell if the goal was blocked.
+
+    The requested heading is kept in both cases.
+    """
+    gx, gy = goal.pose.position.x, goal.pose.position.y
+    if mapper.world_to_map(gx, gy) != tuple(cell):
+        gx, gy = mapper.map_to_world(*cell)
+    pose.pose.position.x = gx
+    pose.pose.position.y = gy
+    pose.pose.orientation = goal.pose.orientation
+
+
 def empty_path(frame_id: str, time_now) -> Path:
     path = Path()
     path.header.frame_id = frame_id
@@ -609,9 +639,7 @@ def cells_to_path(cells, start, goal, time_now, mapper) -> Path:
             pose.pose.position.y = start.pose.position.y
             pose.pose.orientation = start.pose.orientation
         elif i == len(cells) - 1:
-            pose.pose.position.x = goal.pose.position.x
-            pose.pose.position.y = goal.pose.position.y
-            pose.pose.orientation = goal.pose.orientation
+            set_goal_pose(pose, goal, (mx, my), mapper)
         else:
             wx, wy = mapper.map_to_world(mx, my)
             pose.pose.position.x = wx
@@ -638,20 +666,15 @@ def run_search(
     t0 = time.perf_counter()
     frame_id = goal.header.frame_id
     debris = debris or set()
-    if map_meta is not None:
-        width = map_meta.width
-        height = map_meta.height
-        resolution = map_meta.resolution
-        origin_x = map_meta.origin_x
-        origin_y = map_meta.origin_y
-        data = map_meta.data
-    else:
-        width = costmap.info.width
-        height = costmap.info.height
-        resolution = costmap.info.resolution
-        origin_x = costmap.info.origin.position.x
-        origin_y = costmap.info.origin.position.y
-        data = costmap.data
+    debris_zone = inflate_debris(debris)
+    if map_meta is None:
+        map_meta = SimpleMapMeta(costmap, debris)
+    width = map_meta.width
+    height = map_meta.height
+    resolution = map_meta.resolution
+    origin_x = map_meta.origin_x
+    origin_y = map_meta.origin_y
+    data = map_meta.data
 
     def world_to_map(wx, wy):
         return (
@@ -668,16 +691,8 @@ def run_search(
     def in_bounds(mx, my):
         return 0 <= mx < width and 0 <= my < height
 
-    def near_debris(mx, my, halo: int = 2):
-        if (mx, my) in debris:
-            return True
-        for dx in range(-halo, halo + 1):
-            for dy in range(-halo, halo + 1):
-                if dx == 0 and dy == 0:
-                    continue
-                if (mx + dx, my + dy) in debris:
-                    return True
-        return False
+    def near_debris(mx, my):
+        return (mx, my) in debris_zone
 
     def is_blocked(mx, my):
         if not in_bounds(mx, my):
@@ -729,9 +744,7 @@ def run_search(
         pose = PoseStamped()
         pose.header.frame_id = frame_id
         pose.header.stamp = time_now
-        pose.pose.position.x = goal.pose.position.x
-        pose.pose.position.y = goal.pose.position.y
-        pose.pose.orientation = goal.pose.orientation
+        set_goal_pose(pose, goal, goal_cell, map_meta)
         path.poses.append(pose)
         return {
             "ok": True,
@@ -806,9 +819,7 @@ def run_search(
             pose.pose.position.y = start.pose.position.y
             pose.pose.orientation = start.pose.orientation
         elif i == len(cells) - 1:
-            pose.pose.position.x = goal.pose.position.x
-            pose.pose.position.y = goal.pose.position.y
-            pose.pose.orientation = goal.pose.orientation
+            set_goal_pose(pose, goal, (mx, my), map_meta)
         else:
             wx, wy = map_to_world(mx, my)
             pose.pose.position.x = wx
