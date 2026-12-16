@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Andino Rescue Cockpit — Course Final Project</title>
+  <style>
+    :root {
+      --bg:#0b1016; --panel:rgba(12,18,24,.95); --ink:#e8eef5; --muted:#8b9bb0;
+      --accent:#3dcc8c; --astar:#f0b429; --dijkstra:#6ea8fe; --dstar:#ff7ad9;
+      --debris:#ff6b5a; --line:#243041;
+    }
+    *{box-sizing:border-box} html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",sans-serif}
+    #app{display:grid;grid-template-columns:340px 1fr;height:100%}
+    aside{z-index:2;background:var(--panel);border-right:1px solid var(--line);padding:1rem;display:flex;flex-direction:column;gap:.7rem;overflow:auto}
+    #view{position:relative;min-width:0} #view canvas{display:block;width:100%;height:100%}
+    h1{margin:0;font-family:"IBM Plex Mono",monospace;font-size:.98rem}
+    .tag{width:fit-content;font-size:.68rem;color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);border-radius:999px;padding:.12rem .45rem}
+    .team{margin:0;color:var(--muted);font-size:.72rem;line-height:1.4}
+    .help{margin:0;color:var(--muted);font-size:.82rem;line-height:1.45}
+    .toggle{display:grid;grid-template-columns:1fr 1fr 1fr;gap:.35rem}
+    .toggle button,.ghost{appearance:none;border:1px solid var(--line);background:#0c1218;color:var(--ink);border-radius:8px;padding:.5rem .25rem;font-family:"IBM Plex Mono",monospace;font-size:.68rem;cursor:pointer}
+    .toggle button.active-astar{border-color:var(--astar);color:var(--astar)}
+    .toggle button.active-dijkstra{border-color:var(--dijkstra);color:var(--dijkstra)}
+    .toggle button.active-dstar{border-color:var(--dstar);color:var(--dstar)}
+    .compare{display:grid;grid-template-columns:1fr 1fr 1fr;gap:.35rem}
+    .card{background:#0c1218;border:1px solid var(--line);border-radius:10px;padding:.5rem;font-family:"IBM Plex Mono",monospace;font-size:.64rem;line-height:1.4}
+    .card h3{margin:0 0 .25rem;font-size:.68rem}.card.astar h3{color:var(--astar)}.card.dijkstra h3{color:var(--dijkstra)}.card.dstar h3{color:var(--dstar)}
+    .card strong{color:var(--accent);font-weight:500}.card.winner{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+    .stat{background:#0c1218;border:1px solid var(--line);border-radius:10px;padding:.55rem .65rem;font-family:"IBM Plex Mono",monospace;font-size:.7rem;line-height:1.45}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:.35rem}
+    .legend{display:grid;gap:.25rem;font-size:.75rem;color:var(--muted)}
+    .legend i{display:inline-block;width:10px;height:10px;margin-right:.3rem;border-radius:2px;vertical-align:-1px}
+    .hud{position:absolute;right:1rem;bottom:1rem;z-index:2;background:rgba(8,12,18,.85);border:1px solid var(--line);border-radius:10px;padding:.5rem .7rem;font-size:.75rem;color:var(--muted);pointer-events:none;max-width:320px}
+    #vr-slot{position:absolute;left:1rem;bottom:1rem;z-index:3}
+  </style>
+  <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <div class="tag">IMLEX · Course final project</div>
+    <h1>Andino Rescue Cockpit</h1>
+    <p class="team">Waqad · Ekansh Abrol · Syed Abrar Zihan</p>
+    <p class="help">
+      Spatial HRI for <strong>exploration / rescue</strong> path planning.
+      <strong>Double-click</strong> (or Shift+click) a <em>far</em> goal, then
+      <strong>Spawn debris</strong> once. Red debris is <strong>virtual</strong>
+      (planner-only — the Gazebo robot can drive through it). Look for
+      <strong>incr.</strong> and fewer expansions on
+      <span style="color:var(--dstar)">D* Lite</span> vs
+      <span style="color:var(--astar)">A*</span>.
+    </p>
+    <div class="toggle">
+      <button id="btn-astar" type="button">A*</button>
+      <button id="btn-dijkstra" type="button">Dijkstra</button>
+      <button id="btn-dstar" type="button">D* Lite</button>
+    </div>
+    <div class="compare">
+      <div class="card astar" id="card-astar"><h3>A*</h3><div id="m-astar">…</div></div>
+      <div class="card dijkstra" id="card-dijkstra"><h3>Dijkstra</h3><div id="m-dij">…</div></div>
+      <div class="card dstar" id="card-dstar"><h3>D* Lite</h3><div id="m-dstar">…</div></div>
+    </div>
+    <div class="row">
+      <button class="ghost" id="btn-debris" type="button">Spawn debris on path</button>
+      <button class="ghost" id="btn-clear" type="button">Clear debris</button>
+    </div>
+    <div class="stat" id="status">connecting…</div>
+    <div class="legend">
+      <div><i style="background:#5a7a68"></i>Map obstacles</div>
+      <div><i style="background:#5ec8e8"></i>Gazebo / lidar (costmap)</div>
+      <div><i style="background:var(--debris)"></i>Rescue debris (virtual)</div>
+      <div><i style="background:var(--astar)"></i>A* path</div>
+      <div><i style="background:var(--dijkstra)"></i>Dijkstra path</div>
+      <div><i style="background:var(--dstar)"></i>D* Lite path</div>
+    </div>
+    <button class="ghost" id="btn-reset-cam" type="button">Reset camera</button>
+  </aside>
+  <div id="view"><div id="vr-slot"></div><div class="hud" id="hud">Click floor = goal · Use D* Lite then spawn debris</div></div>
+</div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { VRButton } from "three/addons/webxr/VRButton.js";
+
+const statusEl=document.getElementById("status"), hud=document.getElementById("hud");
+const btnA=document.getElementById("btn-astar"), btnD=document.getElementById("btn-dijkstra"), btnS=document.getElementById("btn-dstar");
+const cardA=document.getElementById("card-astar"), cardD=document.getElementById("card-dijkstra"), cardS=document.getElementById("card-dstar");
+const mA=document.getElementById("m-astar"), mD=document.getElementById("m-dij"), mS=document.getElementById("m-dstar");
+const view=document.getElementById("view");
+
+let state={robot:null,path_astar:[],path_dijkstra:[],path_dstar:[],map:null,occupied:[],dynamic:[],goal:null,metrics:null,active_algorithm:"astar",debris:[]};
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+renderer.setClearColor(0x0b1016,1); renderer.xr.enabled=true;
+view.appendChild(renderer.domElement);
+document.getElementById("vr-slot").appendChild(VRButton.createButton(renderer));
+
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(50,1,.05,200);
+camera.position.set(0,22,.01);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.maxPolarAngle=Math.PI*.45; controls.minDistance=3; controls.maxDistance=80;
+scene.add(new THREE.AmbientLight(0xb0c0d0,.75));
+const key=new THREE.DirectionalLight(0xffffff,.7); key.position.set(6,20,8); scene.add(key);
+
+const groundMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:1});
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(1,1),groundMat); ground.rotation.x=-Math.PI/2; scene.add(ground);
+const border=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1,1)), new THREE.LineBasicMaterial({color:0x3dcc8c}));
+border.rotation.x=-Math.PI/2; border.position.y=.02; scene.add(border);
+
+const maxBoxes=9000;
+const obstacles=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({color:0x6f8f7c}), maxBoxes);
+obstacles.count=0; scene.add(obstacles);
+const dynamicMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({color:0x5ec8e8,emissive:0x0a3a4a,emissiveIntensity:.25}), 4000);
+dynamicMesh.count=0; scene.add(dynamicMesh);
+const debrisMesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({color:0xff6b5a,emissive:0x4a1510,emissiveIntensity:.35}), 2000);
+debrisMesh.count=0; scene.add(debrisMesh);
+const _m=new THREE.Matrix4(), _p=new THREE.Vector3(), _q=new THREE.Quaternion(), _s=new THREE.Vector3();
+
+const robotGroup=new THREE.Group();
+{ const body=new THREE.Mesh(new THREE.BoxGeometry(.48,.2,.36), new THREE.MeshStandardMaterial({color:0x5ec8ff})); body.position.y=.14;
+  const nose=new THREE.Mesh(new THREE.ConeGeometry(.11,.24,4), new THREE.MeshStandardMaterial({color:0xd8f3ff}));
+  nose.rotation.z=-Math.PI/2; nose.position.set(.3,.14,0); robotGroup.add(body,nose); }
+scene.add(robotGroup);
+const goalMesh=new THREE.Mesh(new THREE.SphereGeometry(.14,18,14), new THREE.MeshStandardMaterial({color:0xff6b5a,emissive:0x5a120c,emissiveIntensity:.45}));
+goalMesh.visible=false; scene.add(goalMesh);
+
+const pathA=makeLine(0xf0b429), pathD=makeLine(0x6ea8fe), pathS=makeLine(0xff7ad9);
+scene.add(pathA,pathD,pathS);
+[0,1].forEach(i=>{const c=renderer.xr.getController(i); c.addEventListener("select",onXRSelect);
+  c.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0,0,-3)]), new THREE.LineBasicMaterial({color:0x9ad7ff}))); scene.add(c);});
+
+const raycaster=new THREE.Raycaster(), pointer=new THREE.Vector2();
+let mapSignature="";
+
+function makeLine(color){const l=new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({color,transparent:true,opacity:1})); l.frustumCulled=false; l.position.y=.12; return l;}
+function rosToThree(x,y){return {x,z:-y};}
+function setLine(line,pts){if(!pts||pts.length<2){line.geometry.setAttribute("position",new THREE.Float32BufferAttribute([],3));return;}
+  const a=new Float32Array(pts.length*3); for(let i=0;i<pts.length;i++){const p=rosToThree(pts[i].x,pts[i].y); a[i*3]=p.x;a[i*3+1]=.12;a[i*3+2]=p.z;}
+  line.geometry.setAttribute("position",new THREE.Float32BufferAttribute(a,3)); line.geometry.computeBoundingSphere();}
+function frameCamera(m){const w=m.width*m.resolution,h=m.height*m.resolution,cx=m.origin_x+w/2,cz=-(m.origin_y+h/2);
+  controls.target.set(cx,0,cz); camera.position.set(cx,Math.max(w,h)*.95,cz+.05); controls.update();}
+
+function updateDynamicAndDebris(){
+  let yc=0;
+  for(const cell of state.dynamic||[]){
+    if(yc>=4000) break;
+    const p=rosToThree(cell.x,cell.y);
+    _p.set(p.x,.32,p.z); _s.set(.14,.65,.14); _m.compose(_p,_q,_s);
+    dynamicMesh.setMatrixAt(yc++,_m);
+  }
+  dynamicMesh.count=yc; dynamicMesh.instanceMatrix.needsUpdate=true;
+  let dc=0;
+  for(const cell of state.debris||[]){
+    if(dc>=2000) break;
+    const p=rosToThree(cell.x,cell.y);
+    _p.set(p.x,.4,p.z); _s.set(.12,.8,.12); _m.compose(_p,_q,_s);
+    debrisMesh.setMatrixAt(dc++,_m);
+  }
+  debrisMesh.count=dc; debrisMesh.instanceMatrix.needsUpdate=true;
+}
+function updateMap(){
+  const m=state.map; if(!m) return;
+  const sig=`${m.width}x${m.height}:${m.origin_x}:${state.occupied.length}`;
+  if(sig!==mapSignature){
+    mapSignature=sig;
+    const worldW=m.width*m.resolution, worldH=m.height*m.resolution, cx=m.origin_x+worldW/2, cz=-(m.origin_y+worldH/2);
+    ground.scale.set(worldW,worldH,1); ground.position.set(cx,0,cz);
+    border.scale.set(worldW,worldH,1); border.position.set(cx,.02,cz);
+    const canvas=document.createElement("canvas"); const sc=Math.min(1,1024/Math.max(m.width,m.height));
+    canvas.width=Math.max(1,Math.floor(m.width*sc)); canvas.height=Math.max(1,Math.floor(m.height*sc));
+    const ctx=canvas.getContext("2d"); ctx.fillStyle="#1a222c"; ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle="#7fa890"; const stride=m.stride||1;
+    for(const [mx,my] of state.occupied){ctx.fillRect(Math.floor(mx*sc), Math.floor((m.height-1-my)*sc), Math.max(1,Math.ceil(stride*sc)), Math.max(1,Math.ceil(stride*sc)));}
+    const tex=new THREE.CanvasTexture(canvas); tex.colorSpace=THREE.SRGBColorSpace; tex.magFilter=THREE.NearestFilter;
+    if(groundMat.map) groundMat.map.dispose(); groundMat.map=tex; groundMat.needsUpdate=true;
+    const cells=state.occupied, step=Math.max(1,Math.ceil(cells.length/maxBoxes)); let count=0; const res=m.resolution*stride;
+    for(let i=0;i<cells.length&&count<maxBoxes;i+=step){const [mx,my]=cells[i]; const wx=m.origin_x+(mx+.5*stride)*m.resolution, wy=m.origin_y+(my+.5*stride)*m.resolution;
+      const p=rosToThree(wx,wy); _p.set(p.x,.275,p.z); _s.set(res*.95,.55,res*.95); _m.compose(_p,_q,_s); obstacles.setMatrixAt(count++,_m);}
+    obstacles.count=count; obstacles.instanceMatrix.needsUpdate=true;
+    frameCamera(m);
+  }
+  updateDynamicAndDebris();
+}
+function sync(){
+  updateMap(); setLine(pathA,state.path_astar); setLine(pathD,state.path_dijkstra); setLine(pathS,state.path_dstar);
+  const a=state.active_algorithm||"astar";
+  pathA.material.opacity=a==="astar"?1:.25; pathD.material.opacity=a==="dijkstra"?1:.25; pathS.material.opacity=a==="dstar"?1:.25;
+  if(state.robot){const p=rosToThree(state.robot.x,state.robot.y); robotGroup.position.set(p.x,0,p.z); robotGroup.rotation.y=state.robot.yaw;}
+  if(state.goal){const p=rosToThree(state.goal.x,state.goal.y); goalMesh.position.set(p.x,.16,p.z); goalMesh.visible=true;} else goalMesh.visible=false;
+}
+function resize(){const w=view.clientWidth,h=view.clientHeight; camera.aspect=w/Math.max(h,1); camera.updateProjectionMatrix(); renderer.setSize(w,h,false);}
+function worldFrom(pt){return {x:pt.x,y:-pt.z};}
+async function sendGoal(x,y){let yaw=0; if(state.robot) yaw=Math.atan2(y-state.robot.y,x-state.robot.x);
+  const res=await fetch("/api/goal",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({x,y,yaw})});
+  const body=await res.json(); if(!res.ok) throw new Error(body.error||"goal failed"); state.goal={x:body.x,y:body.y,yaw:body.yaw}; sync(); updateStatus();}
+// Left-drag = orbit (OrbitControls). Goal = double-click or Shift+click (not a drag).
+let _ptr={x:0,y:0,moved:false};
+renderer.domElement.addEventListener("pointerdown",ev=>{
+  if(renderer.xr.isPresenting||ev.button!==0) return;
+  _ptr={x:ev.clientX,y:ev.clientY,moved:false};
+});
+renderer.domElement.addEventListener("pointermove",ev=>{
+  if(Math.hypot(ev.clientX-_ptr.x, ev.clientY-_ptr.y)>6) _ptr.moved=true;
+});
+async function placeGoalAtEvent(ev){
+  if(renderer.xr.isPresenting) return;
+  const r=renderer.domElement.getBoundingClientRect();
+  pointer.x=((ev.clientX-r.left)/r.width)*2-1;
+  pointer.y=-((ev.clientY-r.top)/r.height)*2+1;
+  raycaster.setFromCamera(pointer,camera);
+  const hits=raycaster.intersectObject(ground);
+  if(!hits.length) return;
+  try{const w=worldFrom(hits[0].point); await sendGoal(w.x,w.y);}catch(e){statusEl.textContent=e.message;}
+}
+renderer.domElement.addEventListener("dblclick",ev=>{
+  if(ev.button!==0) return;
+  placeGoalAtEvent(ev);
+});
+renderer.domElement.addEventListener("click",ev=>{
+  // Shift+click = goal without fighting the orbit drag
+  if(ev.button!==0||!ev.shiftKey||_ptr.moved) return;
+  placeGoalAtEvent(ev);
+});
+function onXRSelect(ev){const c=ev.target; const rot=new THREE.Matrix4().identity().extractRotation(c.matrixWorld);
+  const o=new THREE.Vector3().setFromMatrixPosition(c.matrixWorld); const d=new THREE.Vector3(0,0,-1).applyMatrix4(rot).normalize();
+  raycaster.set(o,d); const hits=raycaster.intersectObject(ground); if(!hits.length) return; const w=worldFrom(hits[0].point); sendGoal(w.x,w.y).catch(e=>statusEl.textContent=e.message);}
+
+function fmt(b){if(!b) return "waiting…"; if(b.skipped) return "skipped<br><span style='opacity:.7'>(use Dijkstra btn)</span>"; if(!b.ok) return "no path"; return `exp <strong>${b.expansions}</strong><br>time <strong>${b.time_ms.toFixed(1)}ms</strong><br>len <strong>${b.path_length_m.toFixed(2)}m</strong>${b.incremental?"<br><strong>incr.</strong>":""}`;}
+function updateMetrics(){const m=state.metrics; mA.innerHTML=fmt(m&&m.astar); mD.innerHTML=fmt(m&&m.dijkstra); mS.innerHTML=fmt(m&&m.dstar);
+  const as=m&&m.astar, ds=m&&m.dstar;
+  cardS.classList.toggle("winner", !!(as&&ds&&as.ok&&ds.ok&&ds.incremental&&as.expansions>=30&&ds.expansions<as.expansions));}
+function updateToggle(){const a=state.active_algorithm||"astar"; btnA.classList.toggle("active-astar",a==="astar"); btnD.classList.toggle("active-dijkstra",a==="dijkstra"); btnS.classList.toggle("active-dstar",a==="dstar");}
+function updateStatus(){const r=state.robot,g=state.goal; statusEl.innerHTML=`<div>project: <strong>final · rescue HRI</strong></div><div>active: <strong>${state.active_algorithm||"—"}</strong></div><div>robot: <strong>${r?`${r.x.toFixed(2)}, ${r.y.toFixed(2)}`:"—"}</strong></div><div>goal: <strong>${g?`${g.x.toFixed(2)}, ${g.y.toFixed(2)}`:"—"}</strong></div><div>debris: <strong>${(state.debris||[]).length}</strong></div>`;}
+async function waitDebrisChange(before, wantClear){
+  for(let i=0;i<20;i++){
+    await new Promise(r=>setTimeout(r,50));
+    try{const res=await fetch("/api/state",{cache:"no-store"}); if(!res.ok) continue; state=await res.json();
+      const n=(state.debris||[]).length;
+      if(wantClear ? n===0 : n>before) return true;
+    }catch{}
+  }
+  return false;
+}
+async function setAlgo(name){const res=await fetch("/api/algorithm",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({algorithm:name})}); const b=await res.json(); if(!res.ok) throw new Error(b.error); state.active_algorithm=b.algorithm; updateToggle(); updateStatus(); sync();
+  if(state.goal) await sendGoal(state.goal.x,state.goal.y);}
+btnA.onclick=()=>setAlgo("astar").catch(e=>statusEl.textContent=e.message);
+btnD.onclick=()=>setAlgo("dijkstra").catch(e=>statusEl.textContent=e.message);
+btnS.onclick=()=>setAlgo("dstar").catch(e=>statusEl.textContent=e.message);
+function previewDebrisDisk(x,y,radius){
+  // Optimistic cockpit render — don't wait for ROS round-trip
+  const cells=[]; const step=0.05;
+  for(let dx=-radius; dx<=radius; dx+=step){
+    for(let dy=-radius; dy<=radius; dy+=step){
+      if(dx*dx+dy*dy<=radius*radius) cells.push({x:x+dx,y:y+dy});
+    }
+  }
+  state.debris=cells.slice(0,2000); updateStatus(); sync();
+}
+function pickDebrisPoint(path, robot, goal){
+  // Aim ~halfway along the path, but keep well clear of the robot (≥2.2 m) and goal (≥1.2 m)
+  const minRobot=2.2, minGoal=1.2;
+  if(path && path.length>=8){
+    let idx=Math.max(3, Math.min(path.length-4, Math.floor(path.length*0.5)));
+    if(robot){
+      while(idx < path.length-3){
+        const p=path[idx];
+        if(Math.hypot(p.x-robot.x, p.y-robot.y)>=minRobot) break;
+        idx+=1;
+      }
+    }
+    if(goal){
+      while(idx > 3){
+        const p=path[idx];
+        if(Math.hypot(p.x-goal.x, p.y-goal.y)>=minGoal) break;
+        idx-=1;
+      }
+    }
+    const p=path[idx];
+    if(robot && Math.hypot(p.x-robot.x, p.y-robot.y) < minRobot) return null;
+    return {x:p.x, y:p.y};
+  }
+  if(robot && goal){
+    const d=Math.hypot(goal.x-robot.x, goal.y-robot.y);
+    if(d < minRobot+minGoal) return null;
+    return {x:robot.x*0.4+goal.x*0.6, y:robot.y*0.4+goal.y*0.6};
+  }
+  return null;
+}
+document.getElementById("btn-debris").onclick=async()=>{
+  const g=state.goal||state.robot; if(!g){statusEl.textContent="Set a goal first"; return;}
+  const path=state.path_dstar||state.path_astar||state.path_dijkstra||[];
+  const spot=pickDebrisPoint(path, state.robot, state.goal);
+  if(!spot){
+    statusEl.textContent="Goal too close — set a farther goal before spawning debris";
+    return;
+  }
+  const {x,y}=spot;
+  const radius=0.35;
+  previewDebrisDisk(x,y,radius); // instant visual (replaces old preview)
+  statusEl.textContent="Spawning rescue debris…";
+  const needDstar=(state.active_algorithm||"")!=="dstar";
+  // replace:true → one debris field (no stacking a wall of blobs)
+  const ops=[fetch("/api/debris",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"add",x,y,radius,replace:true})})];
+  if(needDstar) ops.push(setAlgo("dstar"));
+  await Promise.all(ops);
+  await waitDebrisChange(0,false);
+  if(state.goal) await sendGoal(state.goal.x,state.goal.y);
+  try{const res=await fetch("/api/state",{cache:"no-store"}); if(res.ok) state=await res.json();}catch{}
+  updateMetrics(); updateToggle(); updateStatus(); sync();
+  const ds=state.metrics&&state.metrics.dstar, as=state.metrics&&state.metrics.astar;
+  if(ds&&as&&ds.ok&&as.ok&&ds.incremental&&as.expansions>=30&&ds.expansions<as.expansions){
+    statusEl.innerHTML=`<div style="color:var(--dstar)"><strong>D* Lite incremental win</strong></div><div>${ds.expansions} exp vs A* ${as.expansions}</div>`;
+  }
+};
+document.getElementById("btn-clear").onclick=async()=>{
+  state.debris=[]; updateStatus(); sync(); // instant clear in UI
+  statusEl.textContent="Clearing debris…";
+  await fetch("/api/debris",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"clear"})});
+  await waitDebrisChange(0,true);
+  if(state.goal) await sendGoal(state.goal.x,state.goal.y);
+};
+document.getElementById("btn-reset-cam").onclick=()=>{mapSignature=""; if(state.map) frameCamera(state.map);};
+
+async function poll(){try{const res=await fetch("/api/state",{cache:"no-store"}); if(!res.ok) throw 0; state=await res.json(); updateMetrics(); updateToggle(); updateStatus(); sync();
+  hud.textContent="Drag = move view · double-click (or Shift+click) floor = goal · Spawn debris = replan demo";}catch{statusEl.textContent="waiting for cockpit_node…";}}
+renderer.setAnimationLoop(()=>{controls.enabled=!renderer.xr.isPresenting; if(!renderer.xr.isPresenting) controls.update(); renderer.render(scene,camera);});
+addEventListener("resize",resize); resize(); setInterval(poll,200); poll();
+</script>
+</body>
+</html>

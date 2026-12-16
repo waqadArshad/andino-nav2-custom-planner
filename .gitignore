@@ -1,0 +1,51 @@
+# Colcon / ROS 2 workspace artifacts
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+*.egg
+.venv/
+venv/
+.env
+
+# CMake / C++
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+*.o
+*.a
+*.so
+*.so.*
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Cursor / Claude / SpecStory
+.cursor/
+.claude/
+.specstory/
+.cursorindexingignore
+
+# Archives / local dumps
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# ROS / Gazebo runtime leftovers
+*.bag
+*.db3
+.ros/
+.gazebo/
