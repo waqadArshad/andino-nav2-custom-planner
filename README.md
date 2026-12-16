@@ -31,13 +31,17 @@ Active planner block in that file:
 ```yaml
 planner_server:
   ros__parameters:
-    plugins: ["GridBased"]
+    expected_planner_frequency: 10.0
     use_sim_time: True
+    planner_plugins: ["GridBased"]
     GridBased:
       plugin: "custom_nav2_planner/CustomPlanner"
 ```
 
-Without this, Gazebo/RViz/cockpit can still look fine, but Nav2 will not drive with your planner.
+Without this, Gazebo/RViz/cockpit can still look fine (Navfn still drives), but
+`create_plan` is never called — cockpit paths stay empty and metrics stay on
+**waiting…**. Re-run the `sudo cp` after any `andino_gz` reinstall; `/opt` gets
+wiped back to stock `NavfnPlanner`.
 
 ## Build
 
@@ -55,7 +59,9 @@ Source `/opt/ros/humble/setup.bash` and `install/setup.bash` in **each** termina
 
 ```bash
 # Terminal 1 — Gazebo + Andino + Nav2 + RViz
-ros2 launch andino_gz andino_gz.launch.py nav2:=True
+# Pass the workspace params_file so /opt reinstalls cannot silently revert to Navfn:
+ros2 launch andino_gz andino_gz.launch.py nav2:=True \
+  params_file:=$PWD/config/nav2_params_custom_planner.yaml
 
 # Terminal 2 — planner
 ros2 run path_planner_ex path_planner_ex_node --ros-args -p use_sim_time:=True

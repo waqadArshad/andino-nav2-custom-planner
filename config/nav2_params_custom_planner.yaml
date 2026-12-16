@@ -289,23 +289,15 @@ map_saver:
     occupied_thresh_default: 0.65
     map_subscribe_transient_local: True
 
-# planner_server:
-#   ros__parameters:
-#     expected_planner_frequency: 10.0
-#     use_sim_time: True
-#     planner_plugins: ["GridBased"]
-#     GridBased:
-#       plugin: "nav2_navfn_planner/NavfnPlanner"
-#       tolerance: 0.5
-#       use_astar: true
-#       allow_unknown: true
-
+# Stock Andino uses NavfnPlanner. This project needs CustomPlanner so Nav2
+# calls path_planner_ex's create_plan service (cockpit paths + metrics).
 planner_server:
- ros__parameters:
-   plugins: ["GridBased"]
-   use_sim_time: True
-   GridBased:
-     plugin: "custom_nav2_planner/CustomPlanner"
+  ros__parameters:
+    expected_planner_frequency: 10.0
+    use_sim_time: True
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "custom_nav2_planner/CustomPlanner"
 
 smoother_server:
   ros__parameters:
