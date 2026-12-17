@@ -1,91 +1,102 @@
-# Andino Nav2 custom planner + Rescue Cockpit
+# Obstacle-Avoiding Path Planner for the Andino Robot
 
-IMLEX / Robotics & XR course final project (continues [Exercise 5 — Path Planning](https://github.com/henki-robotics/robotics_essentials_ros2/tree/main/5-path_planning)).
+Course project, continuing from [Exercise 5 – Path Planning](https://github.com/henki-robotics/robotics_essentials_ros2/tree/main/5-path_planning).
 
-**Team:** Waqad · Ekansh Abrol · Syed Abrar Zihan
+**Team:** Waqad, Ekansh Abrol, Syed Abrar Zihan
 
-Obstacle-aware global planning for Andino in Gazebo (ROS 2 Humble): **A\*** and **Dijkstra** on Nav2’s costmap, plus an incremental **path repair** mode for a rescue-style demo. A browser **Rescue Cockpit** shows the map, paths, metrics, goals, and virtual debris.
+The straight line planner from the exercise is replaced with **A\*** and **Dijkstra**, which plan around obstacles on Nav2's global costmap. As an extra, the **Rescue Cockpit** web page shows the planner at work, and a **Repair** mode plans around new debris.
 
-## Packages (`src/`)
+Made for ROS 2 Humble with `andino_gz` and Nav2, as in the course Docker container.
 
-| Package | Role |
-| --- | --- |
-| `path_planner_ex` | Planner service (`create_plan`): A\*, Dijkstra, incremental repair |
-| `andino_cockpit` | Local web UI at http://127.0.0.1:8080/ |
-| `custom_nav2_planner` | Course Nav2 plugin that calls `create_plan` (service wait/result timeout **5 s**, vs 1 s in the Exercise 5 starter) |
-| `create_plan_msgs` | `CreatePlan` service definition (unchanged from the course) |
+## 1. Open the folder
 
-## Nav2 config (`config/`)
+Unzip the project anywhere and open a terminal in the `course_project_code` folder.
 
-Stock Andino uses `NavfnPlanner`. This project needs `custom_nav2_planner/CustomPlanner`.
-
-Use the verified backup (do not retype by hand):
+**Only if you use the course Docker container:** unzip it into `~/exercises_ws/src` on your computer, because that is the folder the container can see. Then open each terminal like this:
 
 ```bash
-sudo cp config/nav2_params_custom_planner.yaml \
-  /opt/ros/humble/share/andino_gz/config/nav2_params.yaml
+docker exec -it -w /home/user/exercises_ws/src/course_project_code robotics_essentials_ros2 bash
 ```
 
-Active planner block in that file:
-
-```yaml
-planner_server:
-  ros__parameters:
-    plugins: ["GridBased"]
-    use_sim_time: True
-    GridBased:
-      plugin: "custom_nav2_planner/CustomPlanner"
-```
-
-Without this, Gazebo/RViz/cockpit can still look fine, but Nav2 will not drive with your planner.
-
-## Build
-
-Always build from **this repo root** (`course_project_ws`). Do **not** run `colcon` from `~/VickROS2`, from `Course Project`, or any parent folder that also has older copies of the same packages — that triggers:
-
-```txt
-ERROR:colcon: Duplicate package names not supported:
-- path_planner_ex:
-  - .../Packages/path_planner_ex
-  - .../course_project_ws/src/path_planner_ex
-```
-
-If that happens: `cd` into `course_project_ws` and rebuild. Optionally add an empty `COLCON_IGNORE` file in leftover trees (old `Packages/path_planner_ex`, Claude zip extracts). Live code is only `course_project_ws/src/`.
+## 2. Build (only once)
 
 ```bash
 source /opt/ros/humble/setup.bash
-cd /path/to/this/repo   # must be course_project_ws
-colcon build --packages-select create_plan_msgs custom_nav2_planner \
-  path_planner_ex andino_cockpit --symlink-install
-source install/setup.bash
+colcon build --symlink-install
 ```
 
-## Run
+A warning about overriding `custom_nav2_planner` and `create_plan_msgs` is normal in the course container.
 
-Source `/opt/ros/humble/setup.bash` and `install/setup.bash` in **each** terminal.
+## 3. Run
+
+Open three terminals in the `course_project_code` folder and paste one block into each.
+
+**Terminal 1: simulation, Nav2 and RViz**
 
 ```bash
-# Terminal 1 — Gazebo + Andino + Nav2 + RViz
-ros2 launch andino_gz andino_gz.launch.py nav2:=True
+source install/setup.bash
+ros2 launch andino_gz andino_gz.launch.py nav2:=True params_file:=$PWD/config/nav2_params_custom_planner.yaml
+```
 
-# Terminal 2 — planner
+**Terminal 2: our planner**
+
+```bash
+source install/setup.bash
 ros2 run path_planner_ex path_planner_ex_node --ros-args -p use_sim_time:=True
+```
 
-# Terminal 3 — cockpit
+**Terminal 3: Rescue Cockpit**
+
+```bash
+source install/setup.bash
 ros2 run andino_cockpit cockpit_node --ros-args -p use_sim_time:=True
 ```
 
-In RViz, set a **2D Pose Estimate** if needed, then open http://127.0.0.1:8080/  
-(The page loads Three.js from the network.)
+## 4. Try it
 
-Optional:
+1. Press play in Gazebo if the simulation is paused.
+2. In RViz, set the robot's position with **2D Pose Estimate**.
+3. Open <a href="http://127.0.0.1:8080" target="_blank" rel="noopener">http://127.0.0.1:8080</a> in a new browser tab (Ctrl+click the link, or copy it). The page needs an internet connection.
+4. Double-click the floor to set a goal. The robot plans a path and drives there.
+5. Switch between **A\***, **Dijkstra** and **Repair** with the buttons.
+6. Set a goal far away and press **Spawn debris on path**. The robot plans a way around it.
 
-- Other default algorithm: `-p algorithm:=dijkstra` or `-p algorithm:=dstar` on the planner node (cockpit buttons do the same).
-- Cockpit reachable from another host/container: `-p http_host:=0.0.0.0` on `cockpit_node`.
+Good to know:
 
-## Demo notes
+- **Spawn debris** also switches the planner to Repair. Choose A\* or Dijkstra again afterwards if you need them.
+- The debris is virtual. Our planner avoids it, but it does not exist in Gazebo.
+- The cockpit shows numbers for Dijkstra only while Dijkstra is selected.
+- The cockpit is optional. Goals can also be set in RViz with **Nav2 Goal**.
 
-- **Repair** in the UI is incremental path repair (lecture idea from D\*), **not** textbook D\* Lite. Topic/algorithm id remains `dstar`.
-- **Red debris** is virtual (planner overlay only). The Gazebo robot can drive through it. A real Gazebo box is physics + costmap and can jam Nav2 — don’t mix that into the virtual-debris demo.
-- Cockpit: **double-click** or **Shift+click** sets a goal; left-drag orbits the camera. Use a **far** goal before **Spawn debris**.
-- Andino’s 2D lidar sits low and can “see through” under-pallet / shelf openings that the robot body cannot enter. `config/nav2_params_custom_planner.yaml` uses a larger **inflation_radius** (0.45) and longer obstacle marking range; the planner also treats mid/high costmap inflation as blocked so those false gaps get refused and trigger a replan.
+## If something does not work
+
+**The robot drives, but the cockpit shows "waiting…"**
+Nav2 is using its own planner. Check that Terminal 1 was started with the full command above, including `params_file`.
+
+**`andino_gz` is not found**
+Run this in the same terminal, then repeat the step that failed:
+
+```bash
+source ~/ros2_ws/install/setup.bash
+```
+
+**Dijkstra stops with a timeout**
+Nav2 may be using the original course plugin, which waits 1 second instead of 5. In a terminal where you have sourced `install/setup.bash`, run:
+
+```bash
+ros2 pkg prefix custom_nav2_planner
+```
+
+The result should contain `course_project_code`. If not, open a new terminal and paste the Terminal 1 block again.
+
+## What is in the folder
+
+| Folder | What it does |
+| --- | --- |
+| `src/path_planner_ex` | Our planner node, with A\*, Dijkstra and Repair |
+| `src/andino_cockpit` | The Rescue Cockpit web page |
+| `src/custom_nav2_planner` | The Nav2 plugin from the course. Only change: it waits 5 s for a path instead of 1 s |
+| `src/create_plan_msgs` | The `create_plan` service from the course, not changed |
+| `config` | The Nav2 settings that make Nav2 use our planner |
+
+Repair is our own simple method, inspired by D\*. It is not D\* Lite, although the code calls it `dstar`.

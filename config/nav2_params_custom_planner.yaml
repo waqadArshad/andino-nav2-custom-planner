@@ -208,13 +208,12 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      # Near stock; under-crate gaps are sealed by path_planner_ex fill_gap (not huge inflation)
-      robot_radius: 0.15
+      robot_radius: 0.12
       plugins: ["voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.25
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.2
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
@@ -224,38 +223,17 @@ local_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        # scan = lidar; debris = virtual debris; keepout = filled under-crate map gaps
-        observation_sources: scan debris keepout
+        observation_sources: scan
         scan:
           topic: scan
           max_obstacle_height: 2.0
           clearing: True
           marking: True
           data_type: "LaserScan"
-          raytrace_max_range: 6.0
+          raytrace_max_range: 3.0
           raytrace_min_range: 0.0
-          obstacle_max_range: 5.0
+          obstacle_max_range: 2.5
           obstacle_min_range: 0.0
-        debris:
-          topic: /planner_debris_cloud
-          max_obstacle_height: 2.0
-          clearing: False
-          marking: True
-          data_type: "PointCloud2"
-          obstacle_max_range: 100.0
-          obstacle_min_range: 0.0
-          raytrace_max_range: 100.0
-          raytrace_min_range: 0.0
-        keepout:
-          topic: /planner_keepout_cloud
-          max_obstacle_height: 2.0
-          clearing: False
-          marking: True
-          data_type: "PointCloud2"
-          obstacle_max_range: 100.0
-          obstacle_min_range: 0.0
-          raytrace_max_range: 100.0
-          raytrace_min_range: 0.0
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
@@ -264,8 +242,8 @@ local_costmap:
 global_costmap:
   global_costmap:
     ros__parameters:
-      update_frequency: 2.0
-      publish_frequency: 2.0
+      update_frequency: 1.0
+      publish_frequency: 1.0
       global_frame: map
       robot_base_frame: base_link
       use_sim_time: True
@@ -276,46 +254,24 @@ global_costmap:
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
-        observation_sources: scan debris keepout
+        observation_sources: scan
         scan:
           topic: scan
           max_obstacle_height: 2.0
           clearing: True
           marking: True
           data_type: "LaserScan"
-          raytrace_max_range: 6.0
+          raytrace_max_range: 3.0
           raytrace_min_range: 0.0
-          obstacle_max_range: 5.0
+          obstacle_max_range: 2.5
           obstacle_min_range: 0.0
-        debris:
-          topic: /planner_debris_cloud
-          max_obstacle_height: 2.0
-          # Must not clear: lidar rays go "through" virtual debris and would erase it
-          clearing: False
-          marking: True
-          data_type: "PointCloud2"
-          obstacle_max_range: 100.0
-          obstacle_min_range: 0.0
-          raytrace_max_range: 100.0
-          raytrace_min_range: 0.0
-        keepout:
-          topic: /planner_keepout_cloud
-          max_obstacle_height: 2.0
-          clearing: False
-          marking: True
-          data_type: "PointCloud2"
-          obstacle_max_range: 100.0
-          obstacle_min_range: 0.0
-          raytrace_max_range: 100.0
-          raytrace_min_range: 0.0
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
-        # Keep modest; under-crate sealing is fill_gap on /map, not fat inflation
-        inflation_radius: 0.25
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.2
       always_send_full_costmap: True
 
 map_server:
@@ -333,23 +289,15 @@ map_saver:
     occupied_thresh_default: 0.65
     map_subscribe_transient_local: True
 
-# planner_server:
-#   ros__parameters:
-#     expected_planner_frequency: 10.0
-#     use_sim_time: True
-#     planner_plugins: ["GridBased"]
-#     GridBased:
-#       plugin: "nav2_navfn_planner/NavfnPlanner"
-#       tolerance: 0.5
-#       use_astar: true
-#       allow_unknown: true
-
+# Stock Andino uses NavfnPlanner. This project needs CustomPlanner so Nav2
+# calls path_planner_ex's create_plan service (cockpit paths + metrics).
 planner_server:
- ros__parameters:
-   plugins: ["GridBased"]
-   use_sim_time: True
-   GridBased:
-     plugin: "custom_nav2_planner/CustomPlanner"
+  ros__parameters:
+    expected_planner_frequency: 10.0
+    use_sim_time: True
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "custom_nav2_planner/CustomPlanner"
 
 smoother_server:
   ros__parameters:
