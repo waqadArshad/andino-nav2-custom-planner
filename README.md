@@ -56,7 +56,7 @@ ros2 run andino_cockpit cockpit_node --ros-args -p use_sim_time:=True
 
 1. Press play in Gazebo if the simulation is paused.
 2. In RViz, set the robot's position with **2D Pose Estimate**.
-3. Open http://127.0.0.1:8080 in a browser. The page needs an internet connection.
+3. Open <a href="http://127.0.0.1:8080" target="_blank" rel="noopener">http://127.0.0.1:8080</a> in a new browser tab (Ctrl+click the link, or copy it). The page needs an internet connection.
 4. Double-click the floor to set a goal. The robot plans a path and drives there.
 5. Switch between **A\***, **Dijkstra** and **Repair** with the buttons.
 6. Set a goal far away and press **Spawn debris on path**. The robot plans a way around it.
