@@ -19,12 +19,15 @@ Obstacle-aware global planning for Andino in Gazebo (ROS 2 Humble): **A\*** and 
 
 Stock Andino uses `NavfnPlanner`. This project needs `custom_nav2_planner/CustomPlanner`.
 
-Use the verified backup (do not retype by hand):
+Pass the settings file from this folder when you launch (see **Run** below):
 
 ```bash
-sudo cp config/nav2_params_custom_planner.yaml \
-  /opt/ros/humble/share/andino_gz/config/nav2_params.yaml
+ros2 launch andino_gz andino_gz.launch.py nav2:=True \
+  params_file:=$PWD/config/nav2_params_custom_planner.yaml
 ```
+
+This works in the course Docker container and on a normal ROS 2 install, and no
+system files are changed.
 
 Active planner block in that file:
 
@@ -40,8 +43,15 @@ planner_server:
 
 Without this, Gazebo/RViz/cockpit can still look fine (Navfn still drives), but
 `create_plan` is never called — cockpit paths stay empty and metrics stay on
-**waiting…**. Re-run the `sudo cp` after any `andino_gz` reinstall; `/opt` gets
-wiped back to stock `NavfnPlanner`.
+**waiting…**.
+
+Optional, only if `andino_gz` is installed with apt: make these settings the default,
+so that `params_file` is not needed. Repeat this after any `andino_gz` reinstall.
+
+```bash
+sudo cp config/nav2_params_custom_planner.yaml \
+  /opt/ros/humble/share/andino_gz/config/nav2_params.yaml
+```
 
 ## Build
 
@@ -53,13 +63,26 @@ colcon build --packages-select create_plan_msgs custom_nav2_planner \
 source install/setup.bash
 ```
 
+**In the course Docker container:** `andino_gz` is in `~/ros2_ws`, so source that
+workspace before building:
+
+```bash
+source ~/ros2_ws/install/setup.bash
+```
+
+That workspace also has the original `custom_nav2_planner`, which waits only 1 s for a
+path. Always source this repo's `install/setup.bash` **last**, so that our version
+(5 s) is used. A colcon warning about overriding `custom_nav2_planner` and
+`create_plan_msgs` is expected.
+
 ## Run
 
-Source `/opt/ros/humble/setup.bash` and `install/setup.bash` in **each** terminal.
+In **each** terminal, go to this folder and source `/opt/ros/humble/setup.bash`, then
+`install/setup.bash` (last).
 
 ```bash
 # Terminal 1 — Gazebo + Andino + Nav2 + RViz
-# Pass the workspace params_file so /opt reinstalls cannot silently revert to Navfn:
+# params_file makes Nav2 use our planner instead of its own (Navfn):
 ros2 launch andino_gz andino_gz.launch.py nav2:=True \
   params_file:=$PWD/config/nav2_params_custom_planner.yaml
 
@@ -83,3 +106,4 @@ Optional:
 - **Repair** in the UI is incremental path repair (lecture idea from D\*), **not** textbook D\* Lite. Topic/algorithm id remains `dstar`.
 - **Red debris** is virtual (planner overlay only). The Gazebo robot can drive through it. A real Gazebo box is physics + costmap and can jam Nav2 — don’t mix that into the virtual-debris demo.
 - Cockpit: **double-click** or **Shift+click** sets a goal; left-drag orbits the camera. Use a **far** goal before **Spawn debris**.
+- **Spawn debris** also switches the active planner to **Repair**. Select A\* or Dijkstra again afterwards if needed.

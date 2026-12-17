@@ -32,7 +32,7 @@ NEIGHBORS = (
 LETHAL = 99
 UNKNOWN = 50.0
 INF = 1e9
-DEBRIS_HALO = 2  # extra cells kept free around virtual debris
+DEBRIS_HALO = 4  # extra cells kept free around virtual debris
 DETOUR_CELLS = 30  # leave and rejoin the old path this far (1.5 m) from debris
 
 
